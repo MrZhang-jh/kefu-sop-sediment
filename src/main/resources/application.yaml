@@ -1,0 +1,93 @@
+spring:
+  application:
+    # Spring Boot 应用名称，用于日志、监控和服务识别。
+    name: kefu-sop-sediment
+  datasource:
+    # PostgreSQL 连接信息。生产环境必须通过环境变量覆盖默认值。
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/kefu_sop}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:123456}
+    driver-class-name: org.postgresql.Driver
+  flyway:
+    # 应用启动时自动执行 src/main/resources/db/migration 下的版本脚本。
+    enabled: true
+    # 保留迁移内容校验，禁止通过 Flyway clean 意外清空业务数据。
+    validate-on-migrate: true
+    clean-disabled: true
+  jpa:
+    # 禁止在 Controller 返回阶段继续懒加载，数据库访问应在事务内完成。
+    open-in-view: false
+    hibernate:
+      # 只校验实体与数据库结构，不允许 Hibernate 自动建表或改表。
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          # Hibernate 读写无时区时间字段时统一使用上海时区。
+          time_zone: Asia/Shanghai
+  jackson:
+    # API 中日期时间的默认序列化时区。
+    time-zone: Asia/Shanghai
+
+server:
+  # 后端 HTTP 服务端口。
+  port: 8080
+
+app:
+  feishu:
+    # 飞书开放平台地址及用于读取多维表格的企业自建应用凭据。
+    base-url: ${FEISHU_BASE_URL:https://open.feishu.cn}
+    app-id: ${FEISHU_APP_ID:}
+    app-secret: ${FEISHU_APP_SECRET:}
+  ai:
+    # 是否开启会话问题提取、向量生成和标准问答生成。
+    enabled: ${AI_ENABLED:true}
+    # OpenAI 兼容接口的服务地址，不包含 /v1/chat/completions 等具体路径。
+    base-url: ${AI_BASE_URL:https://ai.pocketcity.com}
+    # 模型访问密钥，只允许通过环境变量注入，禁止提交明文密钥。
+    api-key: ${AI_API_KEY:}
+    # 用于提取问题及生成标准问题、答案的对话模型。
+    chat-model: ${AI_CHAT_MODEL:gpt-4.1-mini}
+    # 用于语义聚类的向量模型；当前数据库字段要求输出 1536 维向量。
+    embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-3-small}
+    # 余弦相似度达到该值时归入已有问题簇，否则创建新问题簇。
+    similarity-threshold: ${AI_SIMILARITY_THRESHOLD:0.85}
+    # 单次模型 HTTP 请求的连接及读取超时。
+    timeout: ${AI_TIMEOUT:60s}
+  web:
+    # 允许访问后端 API 的前端源；多个地址按 Spring 配置绑定规则传入。
+    allowed-origins: ${WEB_ALLOWED_ORIGINS:http://localhost:5173}
+  udesk:
+    # Udesk API 服务地址。
+    base-url: ${UDESK_BASE_URL:https://boke.udesk.cn}
+    # 可选 Authorization 请求头；为空时不发送该请求头。
+    authorization: ${UDESK_AUTHORIZATION:}
+    # Udesk 请求签名密钥，只能通过环境变量注入。
+    secret: ${UDESK_SECRET:}
+    # 建立连接和等待响应的超时时间。
+    connect-timeout: ${UDESK_CONNECT_TIMEOUT:2s}
+    read-timeout: ${UDESK_READ_TIMEOUT:5s}
+    retry:
+      # 仅对远端 429 限流响应重试，重试请求仍受下方 QPS 和并发限制。
+      max-attempts: ${UDESK_RETRY_MAX_ATTEMPTS:3}
+      initial-backoff: ${UDESK_RETRY_INITIAL_BACKOFF:1s}
+      max-backoff: ${UDESK_RETRY_MAX_BACKOFF:8s}
+    tickets:
+      # 获取 Udesk 工单列表。
+      path: /api/v1/tickets.json
+      # 单实例请求频率、最大并发数及等待限流许可的最长时间。
+      qps: ${UDESK_TICKET_QPS:1.0}
+      max-concurrent: ${UDESK_TICKET_MAX_CONCURRENT:1}
+      max-wait: ${UDESK_TICKET_MAX_WAIT:5s}
+    sessions:
+      # 获取 Udesk IM 会话列表。
+      path: /api/v2/im/session
+      qps: ${UDESK_SESSION_QPS:1.0}
+      max-concurrent: ${UDESK_SESSION_MAX_CONCURRENT:1}
+      max-wait: ${UDESK_SESSION_MAX_WAIT:5s}
+    session-details:
+      # 获取单条 Udesk IM 会话详情；与会话列表共用会话限流配置。
+      path: /api/v2/im/im_sub_session
+      qps: ${UDESK_SESSION_QPS:1.0}
+      max-concurrent: ${UDESK_SESSION_MAX_CONCURRENT:1}
+      max-wait: ${UDESK_SESSION_MAX_WAIT:5s}

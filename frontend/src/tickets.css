@@ -1,0 +1,20 @@
+.clickable-row { cursor: pointer; }
+.clickable-row:hover td { background: #f1f7f4; }
+.ticket-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
+.ticket-detail-head > div > span { color: #738079; font-size: 11px; }
+.ticket-detail-head h2 { margin: 8px 0 10px; font-size: 23px; }
+.ticket-detail-head p { margin: 0; white-space: pre-wrap; color: #4e5d55; line-height: 1.65; }
+.ticket-meta { margin-bottom: 16px; }
+.ticket-meta dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; margin: 0; border: 1px solid #dce3df; border-radius: 9px; overflow: hidden; background: #dce3df; }
+.ticket-meta dl > div { padding: 13px 15px; background: #fff; }
+.ticket-meta dt { color: #839089; font-size: 10px; }
+.ticket-meta dd { margin: 6px 0 0; color: #293c34; font-size: 12px; }
+.ticket-meta details { margin-top: 14px; }
+.ticket-meta summary { color: #286451; font-size: 12px; cursor: pointer; }
+.ticket-meta pre { overflow: auto; padding: 14px; border-radius: 8px; background: #f2f6f3; color: #3d4e46; font-size: 11px; }
+.linked-session-panel { margin-top: 0; }
+.row-actions .association-reject { border-color: #e6b7b0; background: #fff4f2; color: #a53f32; }
+.ticket-session-ids { min-width: 130px; }
+.ticket-session-ids b { display: block; margin-bottom: 4px; color: #17634f; font-size: 11px; }
+.ticket-session-ids span { color: #929c96; font-size: 11px; }
+@media (max-width: 720px) { .ticket-meta dl { grid-template-columns: 1fr; } .ticket-detail-head { flex-direction: column; } }

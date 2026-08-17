@@ -1,0 +1,247 @@
+<h1>技术实现方案</h1>
+<blockquote>
+  <p>本文用于对齐数据接入、清洗判定、分类聚类、问答沉淀、指标看板与人工审核的后端实现。</p>
+  <p><b>技术基线：</b>Java 17、Spring Boot 3.3.4。<b>建议选型：</b>MySQL 8、Redis、对象存储、定时任务与向量模型；最终以基础设施评审结果为准。</p>
+</blockquote>
+
+<h2>1. 设计目标</h2>
+<table>
+  <colgroup><col width="180"/><col width="620"/></colgroup>
+  <thead><tr><th background-color="light-gray">目标</th><th background-color="light-gray">实现结果</th></tr></thead>
+  <tbody>
+    <tr><td>数据可追溯</td><td>原始会话、消息、工单和飞书报备原文落库，保留来源、批次和原始 JSON</td></tr>
+    <tr><td>质量可量化</td><td>每条记录产生有效性状态和原因码，按日、来源、分类统计有效率与无效率</td></tr>
+    <tr><td>SOP 可沉淀</td><td>全部有效问题先分类、再聚类，选择代表会话后生成标准问答草稿</td></tr>
+    <tr><td>结果可审核</td><td>人工确认分类、标准问题和答案，所有修改有版本和审计记录</td></tr>
+    <tr><td>运行可观测</td><td>前端展示接入量、有效率、无效原因、关联率、处理批次和异常明细</td></tr>
+  </tbody>
+</table>
+
+<h2>2. 总体架构</h2>
+<p>本图回答数据如何从外部来源进入系统，并最终形成指标与标准问答。</p>
+<whiteboard type="mermaid">
+flowchart LR
+    subgraph S[数据源]
+        U[Udesk 会话与工单]
+        F[飞书多维表格]
+    end
+    subgraph A[接入层]
+        API[数据落库 API]
+        JOB[定时拉取任务]
+        IDEM[鉴权、幂等、批次管理]
+    end
+    subgraph D[数据处理层]
+        RAW[(原始数据区)]
+        CLEAN[解析、清洗、去噪]
+        QUALITY[有效性判定与原因码]
+        LINK[会话、工单、报备关联]
+        CLASSIFY[问题分类]
+        CLUSTER[相似问题聚类]
+        QA[代表会话与问答草稿]
+    end
+    subgraph P[应用层]
+        REVIEW[人工审核页面]
+        DASH[数据质量看板]
+        QUERY[明细查询与导出]
+    end
+    U --> JOB
+    F --> JOB
+    U --> API
+    F --> API
+    API --> IDEM --> RAW
+    JOB --> IDEM
+    RAW --> CLEAN --> QUALITY --> LINK --> CLASSIFY --> CLUSTER --> QA
+    QUALITY --> DASH
+    LINK --> DASH
+    QA --> REVIEW
+    RAW --> QUERY
+</whiteboard>
+<ul>
+  <li>原始数据区只追加、不覆盖；标准化字段和处理结果允许重跑。</li>
+  <li>API 接入与定时拉取复用同一批次、幂等和质量处理链路。</li>
+  <li>指标从事实表聚合生成，前端不直接扫描大体量原始 JSON。</li>
+</ul>
+
+<h2>3. 接口总体流程</h2>
+<p>本图回答数据落库接口的成功、重复和失败路径。</p>
+<whiteboard type="mermaid">
+sequenceDiagram
+    autonumber
+    actor Source as 数据提供方
+    participant API as Ingestion API
+    participant Batch as 批次服务
+    participant DB as MySQL
+    participant Worker as 处理任务
+    participant Metric as 指标聚合
+    Source->>API: POST /api/v1/ingestion/{source}/{type}
+    API->>API: 鉴权、限流、结构校验
+    API->>Batch: 创建或获取 idempotency_key 对应批次
+    alt 批次已成功
+        Batch-->>API: 返回原 batch_id
+        API-->>Source: 200 重复请求已接受
+    else 新批次
+        Batch->>DB: 事务写入批次与原始记录
+        DB-->>Batch: 写入数量与失败数量
+        Batch--)Worker: 提交异步处理任务
+        API-->>Source: 202 batch_id
+        Worker->>DB: 清洗、判定、关联、分类、聚类
+        Worker->>Metric: 更新日指标与原因分布
+    else 参数或鉴权失败
+        API-->>Source: 400 或 401，不落业务数据
+    end
+</whiteboard>
+
+<h2>4. 数据库关系设计</h2>
+<p>本图展示原始数据、问题分类聚类、标准问答及质量指标之间的核心关系。</p>
+<whiteboard type="mermaid">
+erDiagram
+    INGEST_BATCH ||--o{ RAW_SESSION : contains
+    RAW_SESSION ||--o{ RAW_MESSAGE : contains
+    RAW_SESSION ||--o{ SESSION_TICKET_REL : links
+    RAW_TICKET ||--o{ SESSION_TICKET_REL : links
+    RAW_SESSION ||--o{ FEISHU_REPORT : matches
+    RAW_MESSAGE ||--o| EXTRACTED_QUESTION : produces
+    CATEGORY ||--o{ CATEGORY : parent_of
+    CATEGORY ||--o{ EXTRACTED_QUESTION : classifies
+    QUESTION_CLUSTER ||--o{ CLUSTER_QUESTION_REL : contains
+    EXTRACTED_QUESTION ||--o{ CLUSTER_QUESTION_REL : joins
+    QUESTION_CLUSTER ||--o{ REPRESENTATIVE_SESSION : selects
+    RAW_SESSION ||--o{ REPRESENTATIVE_SESSION : referenced_by
+    QUESTION_CLUSTER ||--o| STANDARD_QA : generates
+    STANDARD_QA ||--o{ REVIEW_RECORD : audits
+    INGEST_BATCH ||--o{ DATA_QUALITY_RECORD : evaluates
+    DATA_QUALITY_DAILY }o--|| CATEGORY : groups_by
+</whiteboard>
+
+<h2>5. 核心表设计</h2>
+<table>
+  <colgroup><col width="190"/><col width="390"/><col width="260"/></colgroup>
+  <thead><tr><th background-color="light-gray">表</th><th background-color="light-gray">关键字段</th><th background-color="light-gray">索引与约束</th></tr></thead>
+  <tbody>
+    <tr><td><code>ingest_batch</code><br/>接入批次</td><td><code>id</code>、<code>source</code>、<code>data_type</code>、<code>idempotency_key</code>、<code>status</code>、总数/成功数/失败数、开始/完成时间</td><td><code>UK(source,idempotency_key)</code>；状态索引</td></tr>
+    <tr><td><code>raw_session</code><br/>原始会话</td><td><code>id</code>、<code>session_id</code>、<code>sub_session_id</code>、<code>customer_id</code>、客服 ID、开始/结束时间、<code>ticket_num</code>、<code>raw_payload</code>、<code>batch_id</code></td><td><code>UK(session_id,sub_session_id)</code>；客户、时间索引</td></tr>
+    <tr><td><code>raw_message</code><br/>原始消息</td><td><code>id</code>、<code>session_pk</code>、来源消息 ID、<code>sender</code>、<code>content</code>、消息时间、顺序号、<code>content_hash</code>、<code>raw_payload</code></td><td><code>UK(source_message_id)</code>；会话与时间联合索引</td></tr>
+    <tr><td><code>raw_ticket</code><br/>Udesk 工单</td><td><code>id</code>、<code>udesk_ticket_id</code>、标题、内容、受理组、最后回复人、状态、创建/更新时间、<code>raw_payload</code></td><td><code>UK(udesk_ticket_id)</code></td></tr>
+    <tr><td><code>session_ticket_rel</code><br/>会话工单关系</td><td><code>session_pk</code>、<code>ticket_pk</code>、关联方式、关联状态、失败原因</td><td><code>UK(session_pk,ticket_pk)</code></td></tr>
+    <tr><td><code>feishu_report</code><br/>飞书报备</td><td>记录 token、报备时间、风险类型、咨询路径、原始对话 ID、转换后 <code>session_id</code>、风险描述、匹配状态、<code>raw_payload</code></td><td>记录 token 唯一；<code>session_id</code> 索引</td></tr>
+    <tr><td><code>category</code><br/>分类</td><td><code>id</code>、<code>parent_id</code>、编码、名称、层级、描述、启用状态、排序、版本</td><td><code>UK(code)</code>；父分类索引</td></tr>
+    <tr><td><code>extracted_question</code><br/>提取问题</td><td><code>message_id</code>、问题原文、标准化文本、<code>category_id</code>、分类置信度、有效状态、无效原因</td><td>分类、有效状态、文本哈希索引</td></tr>
+    <tr><td><code>question_cluster</code><br/>问题簇</td><td><code>id</code>、分类 ID、簇名称、中心向量引用、问题数、聚类版本、置信度、审核状态</td><td>分类与状态索引</td></tr>
+    <tr><td><code>cluster_question_rel</code></td><td>问题簇 ID、问题 ID、与中心相似度、是否代表问题</td><td><code>UK(cluster_id,question_id)</code></td></tr>
+    <tr><td><code>representative_session</code></td><td>问题簇 ID、会话 ID、代表性评分、证据消息范围、选择方式、排序</td><td>问题簇与评分索引</td></tr>
+    <tr><td><code>standard_qa</code><br/>标准问答</td><td>问题簇 ID、标准问题、标准答案、适用范围、证据状态、版本、发布状态、审核人/时间</td><td>一个问题簇一个当前版本；状态索引</td></tr>
+    <tr><td><code>review_record</code><br/>审核记录</td><td>对象类型/ID、操作类型、修改前/后 JSON、原因、操作人、操作时间</td><td>对象与时间索引；只追加</td></tr>
+    <tr><td><code>data_quality_record</code><br/>质量事实</td><td>批次、来源、对象类型/ID、校验阶段、有效状态、原因码、规则版本、发生时间</td><td>来源、状态、原因、日期联合索引</td></tr>
+    <tr><td><code>data_quality_daily</code><br/>质量日汇总</td><td>统计日期、来源、对象类型、分类 ID、总数、有效数、无效数、各原因数量、关联成功数</td><td><code>UK(date,source,type,category_id)</code></td></tr>
+  </tbody>
+</table>
+
+<h2>6. 有效与无效数据判定</h2>
+<table>
+  <colgroup><col width="170"/><col width="360"/><col width="310"/></colgroup>
+  <thead><tr><th background-color="light-gray">层级</th><th background-color="light-gray">有效条件</th><th background-color="light-gray">主要无效原因码</th></tr></thead>
+  <tbody>
+    <tr><td>结构有效</td><td>主键、来源、时间等必需字段可解析，JSON 结构合法</td><td><code>SCHEMA_ERROR</code>、<code>MISSING_KEY</code>、<code>TIME_INVALID</code></td></tr>
+    <tr><td>消息有效</td><td>发送方合法且内容去噪后仍包含可理解文本</td><td><code>EMPTY_CONTENT</code>、<code>NOISE_ONLY</code>、<code>SENDER_INVALID</code>、<code>DUPLICATE</code></td></tr>
+    <tr><td>问题有效</td><td>能够识别具体用户诉求，不是寒暄、催促或单纯情绪表达</td><td><code>NO_INTENT</code>、<code>CONTEXT_INCOMPLETE</code>、<code>UNSUPPORTED_LANGUAGE</code></td></tr>
+    <tr><td>关联有效</td><td><code>ticket_ids[*]</code> 能匹配工单 ID，或飞书对话 ID 能转换并匹配会话</td><td><code>TICKET_NOT_FOUND</code>、<code>SESSION_NOT_FOUND</code>、<code>BASE36_INVALID</code></td></tr>
+    <tr><td>答案有效</td><td>历史记录存在明确、可复用且适用范围可确认的处理结果</td><td><code>ANSWER_MISSING</code>、<code>RESULT_UNCLEAR</code>、<code>CROSS_DEPT_UNOBSERVABLE</code></td></tr>
+  </tbody>
+</table>
+<callout emoji="⚠️" background-color="light-yellow" border-color="yellow">
+  <p><b>有效性必须分层统计。</b>“结构有效”不等于“可生成问答”；看板同时展示接入有效率、问题有效率、关联成功率和答案可用率，禁止只提供一个笼统有效率。</p>
+</callout>
+
+<h2>7. 指标体系与计算口径</h2>
+<table>
+  <colgroup><col width="220"/><col width="370"/><col width="250"/></colgroup>
+  <thead><tr><th background-color="light-gray">指标</th><th background-color="light-gray">计算公式</th><th background-color="light-gray">用途</th></tr></thead>
+  <tbody>
+    <tr><td>接入成功率</td><td>成功落库原始记录数 ÷ 接收记录总数</td><td>定位接口、格式和存储问题</td></tr>
+    <tr><td>消息有效率</td><td>有效消息数 ÷ 已落库消息数</td><td>衡量系统消息与无意义内容占比</td></tr>
+    <tr><td>有效问题率</td><td>有效问题数 ÷ 客户消息候选数</td><td>衡量可用于分类聚类的数据规模</td></tr>
+    <tr><td>会话—工单关联率</td><td>成功关联会话数 ÷ 含 <code>ticket_ids</code> 会话数</td><td>发现工单同步缺口</td></tr>
+    <tr><td>飞书—会话匹配率</td><td>成功匹配报备数 ÷ 有对话 ID 报备数</td><td>验证 36 进制转换及来源质量</td></tr>
+    <tr><td>问题聚类覆盖率</td><td>已进入问题簇的问题数 ÷ 有效问题数</td><td>发现孤立问题和模型异常</td></tr>
+    <tr><td>答案可用率</td><td>有可靠答案证据的问题簇数 ÷ 问题簇总数</td><td>量化人工补答案工作量</td></tr>
+    <tr><td>人工一次通过率</td><td>未修改直接通过的问答数 ÷ 已审核问答数</td><td>评估生成质量</td></tr>
+  </tbody>
+</table>
+
+<h2>8. 前端指标页面</h2>
+<table>
+  <colgroup><col width="180"/><col width="390"/><col width="270"/></colgroup>
+  <thead><tr><th background-color="light-gray">区域</th><th background-color="light-gray">展示内容</th><th background-color="light-gray">交互</th></tr></thead>
+  <tbody>
+    <tr><td>筛选栏</td><td>时间、数据源、对象类型、分类、批次、有效状态</td><td>查询、重置、保存筛选条件</td></tr>
+    <tr><td>核心指标卡</td><td>接入量、接入成功率、有效问题率、关联率、答案可用率、待人工处理簇数</td><td>点击下钻明细</td></tr>
+    <tr><td>趋势图</td><td>按日展示总量、有效量和无效量</td><td>切换指标和粒度</td></tr>
+    <tr><td>无效原因分布</td><td>各原因码数量、占比和环比</td><td>点击原因查看原始记录</td></tr>
+    <tr><td>批次监控</td><td>运行中、成功、部分失败、失败、处理耗时</td><td>查看日志、重试失败项</td></tr>
+    <tr><td>数据明细</td><td>脱敏后的会话、消息、工单、判定阶段和原因</td><td>查看原文证据、导出、人工纠正</td></tr>
+  </tbody>
+</table>
+
+<h2>9. API 总体设计</h2>
+<table>
+  <colgroup><col width="120"/><col width="330"/><col width="390"/></colgroup>
+  <thead><tr><th background-color="light-gray">方法</th><th background-color="light-gray">路径</th><th background-color="light-gray">用途</th></tr></thead>
+  <tbody>
+    <tr><td>POST</td><td><code>/api/v1/ingestion/udesk/sessions</code></td><td>批量接收会话及消息；返回 <code>batch_id</code></td></tr>
+    <tr><td>POST</td><td><code>/api/v1/ingestion/udesk/tickets</code></td><td>批量接收 Udesk 工单</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/ingestion/feishu/reports</code></td><td>批量接收飞书报备记录</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/batches/{batchId}</code></td><td>查询接入和处理进度、数量及错误摘要</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/batches/{batchId}/retry</code></td><td>仅重试可恢复的失败记录</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/metrics/overview</code></td><td>指标卡汇总；支持时间、来源、分类筛选</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/metrics/trend</code></td><td>有效/无效数据趋势</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/metrics/invalid-reasons</code></td><td>无效原因分布</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/quality/records</code></td><td>分页查询质量事实与原始数据证据</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/clusters</code></td><td>查询问题簇、代表会话和审核状态</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/clusters/{id}</code></td><td>人工修改分类、合并或拆分问题簇</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/standard-qas/{id}/review</code></td><td>确认或退回标准问题与答案</td></tr>
+  </tbody>
+</table>
+<p><b>接口约束：</b>写接口必须携带调用方身份与 <code>Idempotency-Key</code>；单批建议不超过 500 条；请求只做轻量校验并返回 202，完整处理异步执行。分页接口使用游标或稳定排序，原始敏感字段默认脱敏。</p>
+
+<h2>10. 批次状态与异常补偿</h2>
+<p><code>RECEIVED → PERSISTED → PROCESSING → SUCCESS / PARTIAL_SUCCESS / FAILED</code>。</p>
+<table>
+  <colgroup><col width="220"/><col width="350"/><col width="270"/></colgroup>
+  <thead><tr><th background-color="light-gray">异常</th><th background-color="light-gray">处理</th><th background-color="light-gray">约束</th></tr></thead>
+  <tbody>
+    <tr><td>重复请求</td><td>按来源与幂等键返回原批次结果</td><td>不重复落原始数据</td></tr>
+    <tr><td>部分记录非法</td><td>合法项落库，非法项记录原因，批次标记部分成功</td><td>逐条返回错误定位</td></tr>
+    <tr><td>外部接口超时</td><td>指数退避重试，超过阈值进入失败队列</td><td>限制最大重试次数</td></tr>
+    <tr><td>处理规则升级</td><td>按规则版本重跑标准化与质量事实</td><td>原始数据不变，旧指标可追溯</td></tr>
+    <tr><td>聚类或模型失败</td><td>保留有效问题，进入待处理队列</td><td>不影响原始数据和质量指标</td></tr>
+  </tbody>
+</table>
+
+<h2>11. 安全与权限</h2>
+<ul>
+  <li>落库前识别手机号、用户标识等敏感字段；页面默认脱敏，原文查看按角色授权并记录审计。</li>
+  <li>接入 API 使用服务身份鉴权、来源白名单、时间戳与签名；限制请求大小和调用频率。</li>
+  <li>原始 JSON 与导出文件设置保留期限；删除或匿名化策略需由数据合规要求确认。</li>
+  <li>审核操作必须记录操作人、修改前后内容、原因与时间，标准问答支持版本回滚。</li>
+</ul>
+
+<h2>12. 实施拆分</h2>
+<table>
+  <colgroup><col width="150"/><col width="430"/><col width="260"/></colgroup>
+  <thead><tr><th background-color="light-gray">阶段</th><th background-color="light-gray">交付范围</th><th background-color="light-gray">完成标准</th></tr></thead>
+  <tbody>
+    <tr><td>P0 数据底座</td><td>接入 API、批次、原始会话/消息/工单/报备表、幂等、基础清洗</td><td>数据可稳定落库且可追溯</td></tr>
+    <tr><td>P1 质量看板</td><td>有效性规则、质量事实/日汇总、指标接口、前端看板和明细下钻</td><td>各层有效率与无效原因可量化</td></tr>
+    <tr><td>P2 SOP 沉淀</td><td>分类、聚类、代表会话、问答草稿和人工审核</td><td>按问题簇完成审核闭环</td></tr>
+    <tr><td>P3 增量运营</td><td>定时同步、增量聚类、答案版本、失效检测和运行告警</td><td>支持长期稳定运营</td></tr>
+  </tbody>
+</table>
+
+<h2>13. 待确认项</h2>
+<ul>
+  <li>生产数据库、缓存、对象存储与任务调度平台的统一基础设施选型。</li>
+  <li>数据日增量、历史回灌规模、原始数据保留期限及页面查询时延目标。</li>
+  <li>分类体系的负责人、初始分类清单、分类层级与版本变更流程。</li>
+  <li>有效问题、可靠答案和人工通过的业务验收样本及标注标准。</li>
+  <li>前端技术栈、登录体系、角色权限和敏感数据查看范围。</li>
+</ul>

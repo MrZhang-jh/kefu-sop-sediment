@@ -1,0 +1,6 @@
+.cleaning-overview { margin-bottom: 16px; }
+.cleaning-metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1px; border: 1px solid #dce3df; border-radius: 9px; background: #dce3df; overflow: hidden; }
+.cleaning-metrics > div { display: flex; flex-direction: column; gap: 7px; padding: 15px; background: #f9fbfa; }
+.cleaning-metrics span { color: #7a8780; font-size: 11px; }
+.cleaning-metrics b { color: #24473d; font-size: 21px; }
+@media (max-width: 900px) { .cleaning-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -1,0 +1,117 @@
+<h1>SOP 沉淀实现方案</h1>
+<blockquote>
+  <p>目标：从 Udesk 历史会话、Udesk 工单和飞书多维表格中，先完成问题分类与相似问题聚类，再生成可审核、可追溯的标准问答。</p>
+  <p><b>不包含：</b>直接自动发布未经审核的答案；缺少处理证据时推测跨部门解决方案。</p>
+</blockquote>
+
+<h2>1. 核心结论</h2>
+<callout emoji="✅" background-color="light-green" border-color="green">
+  <p><b>方案可行。</b>系统负责清洗、问题提取、分类、聚类、代表会话推荐和问答草稿生成；人工只确认分类、标准问题和答案，并处理证据不足的异常问题簇。</p>
+</callout>
+
+<h2>2. 总体处理链路</h2>
+<p>本图回答历史数据如何转化为可发布的标准问答。</p>
+<whiteboard type="mermaid">
+flowchart LR
+    A[(Udesk 会话)] --> D[数据清洗与会话还原]
+    B[(Udesk 工单)] --> D
+    C[(飞书多维表格)] --> D
+    D --> E[提取全部用户问题]
+    E --> F[问题分类]
+    F --> G[相似问题聚类]
+    G --> H[选择代表性原始会话]
+    H --> I{问题簇证据是否完整}
+    I -->|是| J[生成标准问题与答案草稿]
+    I -->|否| K[人工补分类、问题、答案或证据]
+    K --> J
+    J --> L[人工确认分类、标准问题、答案]
+    L --> M[(标准问答库)]
+    M --> N[增量更新与版本管理]
+</whiteboard>
+<ul>
+  <li>不在问题提取阶段提前区分“正式问题”和“候选问题”。</li>
+  <li>所有有效问题先进入分类和聚类，人工审核对象是“问题簇”，不是单条会话。</li>
+  <li>没有可靠历史答案的问题簇必须人工补充，系统不得生成无依据答案。</li>
+</ul>
+
+<h2>3. 数据输入与关联</h2>
+<table>
+  <colgroup><col width="160"/><col width="360"/><col width="280"/></colgroup>
+  <thead><tr><th background-color="light-gray">数据源</th><th background-color="light-gray">核心数据</th><th background-color="light-gray">关联规则</th></tr></thead>
+  <tbody>
+    <tr><td>Udesk 会话</td><td><code>session_id</code>、<code>sub_session_id</code>、<code>customer_id</code>、<code>created_at</code>、<code>sender</code>、<code>content</code>、<code>ticket_ids[]</code></td><td><code>sub_session_id</code> 查询消息详情；按会话及时间恢复消息顺序</td></tr>
+    <tr><td>Udesk 工单</td><td><code>id</code>、<code>subject</code>、<code>content</code>、<code>user_group_name</code>、<code>replied_by</code></td><td><code>ticket_ids[*] = ticket.id</code>，支持单会话关联多个工单</td></tr>
+    <tr><td>飞书多维表格</td><td>报备时间、风险类型、咨询路径、对话 ID、风险描述</td><td>对话 ID 去除 <code>#h</code> 后按 36 进制转十进制，得到 Udesk <code>session_id</code></td></tr>
+  </tbody>
+</table>
+
+<h2>4. 核心模块</h2>
+<table>
+  <colgroup><col width="170"/><col width="330"/><col width="300"/></colgroup>
+  <thead><tr><th background-color="light-gray">模块</th><th background-color="light-gray">处理规则</th><th background-color="light-gray">产出</th></tr></thead>
+  <tbody>
+    <tr><td>数据清洗</td><td>去除欢迎语、系统提醒、纯表情、重复消息、HTML 与无意义短句；保留原文映射</td><td>标准化会话消息</td></tr>
+    <tr><td>问题提取</td><td>按 <code>sender=customer</code> 提取诉求，合并连续消息，保留上下文窗口</td><td>原始问题及证据片段</td></tr>
+    <tr><td>分类</td><td>优先使用已确认业务分类；模型补充分级标签；低置信度进入人工处理</td><td>问题分类与置信度</td></tr>
+    <tr><td>语义聚类</td><td>在同一分类内计算语义相似度；支持自动聚合、人工合并和拆分</td><td>问题簇及相似问法</td></tr>
+    <tr><td>代表会话推荐</td><td>按问题完整度、回复完整度、工单关联、处理结果和噪声比例评分</td><td>每簇 1～3 条代表会话</td></tr>
+    <tr><td>问答生成</td><td>仅依据簇内客服回复、关联工单和已确认知识归纳，不引入无证据事实</td><td>标准问题与答案草稿</td></tr>
+    <tr><td>人工审核</td><td>确认分类、标准问题、标准答案；必要时合并、拆分或补录</td><td>可发布标准问答</td></tr>
+  </tbody>
+</table>
+
+<h2>5. 人工介入规则</h2>
+<table>
+  <colgroup><col width="300"/><col width="500"/></colgroup>
+  <thead><tr><th background-color="light-gray">触发条件</th><th background-color="light-gray">人工操作</th></tr></thead>
+  <tbody>
+    <tr><td>分类不明确或置信度低</td><td>选择已有分类或新增分类</td></tr>
+    <tr><td>一个问题簇包含多个意图</td><td>拆分问题簇</td></tr>
+    <tr><td>多个问题簇实际为同一问题</td><td>合并问题簇</td></tr>
+    <tr><td>没有合适的代表性会话</td><td>人工选择；仍无完整证据时标记“待补证据”</td></tr>
+    <tr><td background-color="light-yellow">缺少明确处理结果或跨部门解决过程无记录</td><td background-color="light-yellow">人工补充标准答案并注明依据；无法确认时只保留问题簇，不发布答案</td></tr>
+    <tr><td>答案存在版本、产品或渠道限制</td><td>补充适用范围、版本和失效条件</td></tr>
+  </tbody>
+</table>
+
+<h2>6. 问题簇与问答数据模型</h2>
+<table>
+  <colgroup><col width="180"/><col width="620"/></colgroup>
+  <thead><tr><th background-color="light-gray">对象</th><th background-color="light-gray">关键字段</th></tr></thead>
+  <tbody>
+    <tr><td>问题簇</td><td>簇 ID、分类、标准问题、相似问法、会话数量、聚类置信度、状态</td></tr>
+    <tr><td>代表会话</td><td><code>session_id</code>、<code>sub_session_id</code>、证据消息范围、关联工单 ID、代表性评分</td></tr>
+    <tr><td>标准答案</td><td>答案正文、证据来源、适用范围、版本、审核人、审核时间、发布状态</td></tr>
+    <tr><td>审核记录</td><td>原值、修改值、操作类型、操作人、原因、时间</td></tr>
+  </tbody>
+</table>
+
+<h2>7. 状态流转</h2>
+<p><code>待聚类 → 待生成 → 待审核 → 已发布</code>；异常分支为 <code>待人工补充 / 待补证据 / 已忽略 / 已失效</code>。</p>
+
+<h2>8. 实施阶段</h2>
+<table>
+  <colgroup><col width="120"/><col width="340"/><col width="340"/></colgroup>
+  <thead><tr><th background-color="light-gray">阶段</th><th background-color="light-gray">范围</th><th background-color="light-gray">验收结果</th></tr></thead>
+  <tbody>
+    <tr><td>一期：离线试点</td><td>抽取最近一个月数据，完成清洗、关联、分类、聚类和审核原型</td><td>验证问题提取率、聚类准确率、代表会话可用率</td></tr>
+    <tr><td>二期：审核闭环</td><td>建设问题簇审核、合并拆分、答案编辑、版本和审计能力</td><td>形成可发布问答库并统计人工审核成本</td></tr>
+    <tr><td>三期：增量运行</td><td>定时拉取新数据，匹配已有问题簇，发现新增问题和失效答案</td><td>稳定增量审核与知识更新机制</td></tr>
+  </tbody>
+</table>
+
+<h2>9. 验收指标</h2>
+<ul>
+  <li><b>数据关联：</b>Udesk 会话—工单关联成功率、飞书对话 ID 转换及会话匹配成功率。</li>
+  <li><b>算法质量：</b>有效问题提取率 ≥ 80%，问题聚类准确率 ≥ 80%，代表会话可用率 ≥ 70%。</li>
+  <li><b>问答质量：</b>标准答案人工一次通过率 ≥ 60%，已发布答案证据可追溯率 = 100%。</li>
+  <li><b>人工效率：</b>按问题簇审核，不按单条会话审核；持续统计单簇平均审核时长和异常簇占比。</li>
+</ul>
+
+<h2>10. 关键边界</h2>
+<ul>
+  <li>服务小记仅业务收集分类相对稳定，问题描述、设备型号、发生时间和处理结果不能作为主要答案证据。</li>
+  <li>飞书跨部门解决过程当前不可观测，相关问题簇默认进入人工补答案或待补证据。</li>
+  <li>用户直接提交的 Udesk 工单可能没有关联会话，只能作为问题或工单字段证据。</li>
+  <li>所有发布答案必须保留原始会话、关联工单或人工补录依据，并支持失效和回滚。</li>
+</ul>

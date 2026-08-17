@@ -1,0 +1,1 @@
+.validity-pill{display:inline-flex;align-items:center;padding:4px 8px;border-radius:12px;font-size:10px;font-weight:750;white-space:nowrap}.validity-pill.valid{background:#dff2e9;color:#16705b}.validity-pill.invalid{background:#fbe7e4;color:#b64d45}.validity-pill.pending{background:#eeeae0;color:#806b38}
